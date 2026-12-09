@@ -3,6 +3,7 @@
   "use strict";
   const CHANNEL = "overleaf-math-autocomplete";
   const instances = new Set();
+  let lastFocused = null;
   const extensionCache = new WeakMap();
   const mathContextCache = new WeakMap();
   let settings = { ...MathAutocompleteEngine.DEFAULT_SETTINGS };
@@ -23,15 +24,27 @@
     }
   }
 
-  function sourceIsEditable(view) {
-    const selection = view.state.selection;
+  function editableSourceFile(view) {
     const label = view.contentDOM.getAttribute("aria-label") || "";
     return settings.enabled &&
       !view.state.readOnly && view.contentDOM.isContentEditable &&
       !/visual|rich text/i.test(label) && (!label || /source editor/i.test(label)) &&
-      selection.ranges.length === 1 && selection.main.empty && view.hasFocus &&
       !view.composing && !view.compositionStarted && view.dom.isConnected &&
       view.dom.getClientRects().length > 0;
+  }
+
+  function sourceIsEditable(view) {
+    const selection = view.state.selection;
+    return view.hasFocus && selection.ranges.length === 1 && selection.main.empty && editableSourceFile(view);
+  }
+
+  function mathifyActiveFile() {
+    // Opening the popup blurs the editor. In a split view, keep targeting the
+    // last focused pane and never guess between multiple visible documents.
+    const visible = [...instances].filter(({ view }) => view.dom.isConnected && view.dom.getClientRects().length);
+    const active = visible.find(({ view }) => view.hasFocus) ||
+      (visible.includes(lastFocused) ? lastFocused : visible.length === 1 ? visible[0] : null);
+    return active ? active.mathify() : "unavailable";
   }
 
   function isMathContext(document, position, engine) {
@@ -183,12 +196,15 @@
         this.alive = true;
         this.composing = false;
         this.onKey = (event) => this.keydown(event);
+        this.onFocus = () => { lastFocused = this; };
+        if (view.hasFocus) this.onFocus();
         this.onBlur = () => this.dismiss();
         this.onCompositionStart = () => { this.composing = true; this.dismiss(); };
         this.onCompositionEnd = () => { this.composing = false; this.schedule(); };
         // Capture acceptance/dismissal of our own visible suggestion, before
         // Overleaf's Tab indentation, snippets, and native completion keymaps.
         view.dom.addEventListener("keydown", this.onKey, true);
+        view.contentDOM.addEventListener("focus", this.onFocus);
         view.contentDOM.addEventListener("blur", this.onBlur);
         view.contentDOM.addEventListener("compositionstart", this.onCompositionStart);
         view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
@@ -297,6 +313,23 @@
         }
       }
 
+      mathify() {
+        const view = this.view;
+        if (!this.alive || this.composing || !editableSourceFile(view)) return "unavailable";
+        const doc = view.state.doc;
+        const edits = AutoTeXMathify.changes(doc.toString());
+        if (!edits.length) return "unchanged";
+        const changes = view.state.changes(edits);
+        this.cancelTimer();
+        view.dispatch({
+          changes,
+          effects: setSuggestion.of(null),
+          annotations: isolateHistory ? isolateHistory.of("full") : [],
+          userEvent: "input.complete.math.mathify",
+        });
+        return view.state.doc.eq(changes.apply(doc)) ? "updated" : "error";
+      }
+
       insertFraction(from, to, text) {
         const view = this.view;
         if (text !== "/" || from !== to || from !== view.state.selection.main.head ||
@@ -370,6 +403,8 @@
         this.cancelTimer();
         this.engine.reset();
         this.view.dom.removeEventListener("keydown", this.onKey, true);
+        this.view.contentDOM.removeEventListener("focus", this.onFocus);
+        if (lastFocused === this) lastFocused = null;
         this.view.contentDOM.removeEventListener("blur", this.onBlur);
         this.view.contentDOM.removeEventListener("compositionstart", this.onCompositionStart);
         this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
@@ -397,11 +432,22 @@
   });
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window || event.origin !== location.origin ||
-        event.data?.channel !== CHANNEL || event.data.type !== "settings") return;
+    if (event.source !== window || event.origin !== location.origin || event.data?.channel !== CHANNEL) return;
+    if (event.data.type === "mathify" && event.ports.length === 1) {
+      const [reply] = event.ports;
+      try {
+        reply.postMessage(mathifyActiveFile());
+      } catch {
+        reply.postMessage("error");
+      } finally {
+        reply.close();
+      }
+      return;
+    }
+    if (event.data.type !== "settings") return;
     const input = event.data.settings;
     if (!input || typeof input !== "object") return;
-    // Only settings are accepted across worlds. No message can insert text.
+    // No message supplies replacement text or document positions.
     for (const key of ["enabled", "expressions", "sequences", "autoFractions", "automaticSuggestions"]) {
       if (typeof input[key] === "boolean") settings[key] = input[key];
     }

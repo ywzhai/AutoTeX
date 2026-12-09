@@ -72,7 +72,7 @@
     String.raw`(?:\\(?!(?:` + SEQUENCE_OPERATORS + String.raw`|ldots|cdots|dots|left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr)(?![A-Za-z]))(?!` +
     STYLE_NAMES + String.raw`)[A-Za-z]+(?![A-Za-z])|[A-Za-z0-9]))+`;
   const DOTS = /^(\\(?:l|c)?dots(?![A-Za-z])|\.{3}(?!\.)|…)/;
-  const endpointValue = (value) => /^(?:[A-Za-z]|\d+|\\[A-Za-z]+|[A-Za-z]\s*[-+]\s*\d+)$/.test(value);
+  const endpointValue = (value) => /^(?:\d+|(?:[A-Za-z]|\\[A-Za-z]+)(?:\s*[-+]\s*\d+)?)$/.test(value);
 
   function sequenceSeparator(raw) {
     if (/^[ \t]*$/.test(raw)) return { key: '', raw };
@@ -311,23 +311,41 @@
     return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
   }
 
+  // Express every changing subscript relative to the first one, combining
+  // offsets when the endpoint itself is an expression such as m-1.
+  function shiftedIndex(value, offset) {
+    if (!offset) return value;
+    const number = numberIndex(value);
+    if (number !== null) {
+      const result = number + offset;
+      return Number.isSafeInteger(result) && result >= 0 ? String(result) : null;
+    }
+    const match = /^([A-Za-z]|\\[A-Za-z]+)([+-]\d+)?$/.exec(compact(value));
+    if (!match) return null;
+    const prior = Number(match[2] || 0), total = prior + offset;
+    if (!Number.isSafeInteger(prior) || !Number.isSafeInteger(total)) return null;
+    return match[1] + (total === 0 ? '' : (total > 0 ? '+' : '') + total);
+  }
+
   function inferPattern(first, second) {
     if (!sameParts(first, second) || [...first, ...second].some((part) => !part.valid)) return null;
     const before = indexSlots(first), after = indexSlots(second);
     let firstNumber = null, secondNumber = null;
-    const varying = [];
+    const offsets = [];
     for (let i = 0; i < before.length; i++) {
-      const changes = compact(before[i].value) !== compact(after[i].value);
-      varying.push(changes);
-      if (!changes) continue;
+      if (compact(before[i].value) === compact(after[i].value)) {
+        offsets.push(null);
+        continue;
+      }
       const a = numberIndex(before[i].value), b = numberIndex(after[i].value);
-      if (a === null || b !== a + 1 || (firstNumber !== null && (a !== firstNumber || b !== secondNumber))) return null;
-      firstNumber = a; secondNumber = b;
+      if (a === null || b !== a + 1) return null;
+      if (firstNumber === null) { firstNumber = a; secondNumber = b; }
+      offsets.push(a - firstNumber);
     }
     if (firstNumber === null) return null;
     let slot = 0;
     const parts = second.map((part) => ({ ...part, chunks: part.chunks.map((chunk) =>
-      typeof chunk === 'string' ? chunk : { ...chunk, varying: varying[slot++] }) }));
+      typeof chunk === 'string' ? chunk : { ...chunk, offset: offsets[slot++] }) }));
     return { parts, firstNumber, secondNumber };
   }
 
@@ -336,25 +354,49 @@
     const values = indexSlots(parts), expected = indexSlots(template);
     let value = null;
     for (let i = 0; i < values.length; i++) {
-      if (!expected[i].varying) {
-        if (compact(values[i].value) !== compact(expected[i].value)) return null;
-      } else if (value === null) value = values[i].value;
-      else if (compact(value) !== compact(values[i].value)) return null;
+      const { offset } = expected[i];
+      if (offset !== null && value === null) value = values[i].value;
+      const target = offset === null ? expected[i].value : shiftedIndex(value, offset);
+      if (target === null || compact(target) !== compact(values[i].value)) return null;
     }
     return value;
   }
 
+  // Match the leaf-script order used by scriptSlots, including an unfinished
+  // braced value at the cursor. The final prefix check validates the syntax.
+  function* typedIndices(typed) {
+    for (let at = 0; at < typed.length; at++) {
+      if (typed[at] !== '_' || escaped(typed, at)) continue;
+      const argument = scriptArgument(typed, at + 1);
+      const partial = !argument && /^\s*\{([^{}]*)$/.exec(typed.slice(at + 1));
+      const value = argument ? typed.slice(argument.from, argument.to).trim() : partial?.[1].trim();
+      if (!value || !endpointValue(value)) continue;
+      yield value;
+      if (argument) at = argument.end - 1;
+    }
+  }
+
   function provisionalPattern(parts, typed = '') {
     if (parts.some((part) => !part.valid)) return null;
-    const counts = new Map();
+    const counts = new Map(), advanced = new Set();
+    const observed = typedIndices(typed);
     for (const slot of indexSlots(parts)) {
-      const number = numberIndex(slot.value);
+      const number = numberIndex(slot.value), next = observed.next().value;
       if (number !== null) counts.set(number, (counts.get(number) || 0) + 1);
+      if (number !== null && numberIndex(next) === number + 1) advanced.add(number);
     }
-    for (const [number] of [...counts].sort((a, b) => b[1] - a[1])) {
+    // Before the second term is complete, use offsets only when the user
+    // has already demonstrated them, e.g. a_1b_2c_j+a_2b_3c_.
+    const candidates = advanced.size ? [advanced] :
+      [...counts].sort((a, b) => b[1] - a[1]).map(([number]) => new Set([number]));
+    for (const changing of candidates) {
+      const [number] = changing;
       const pattern = { secondNumber: number, parts: parts.map((part) => ({ ...part,
-        chunks: part.chunks.map((chunk) => typeof chunk === 'string' ? chunk :
-          { ...chunk, varying: numberIndex(chunk.value) === number }) })) };
+        chunks: part.chunks.map((chunk) => {
+          if (typeof chunk === 'string') return chunk;
+          const index = numberIndex(chunk.value);
+          return { ...chunk, offset: changing.has(index) ? index - number : null };
+        }) })) };
       if (!typed || completeTerm(pattern.parts, String(number + 1), typed)) return pattern;
     }
     return null;
@@ -375,8 +417,10 @@
         const normalized = compact(text);
         const braced = needle.startsWith(normalized) && needle.length > normalized.length ? needle[normalized.length] === '{' : chunk.braced;
         chunks.push({ ...chunk, braced });
-        text += chunk.varying === false && braced === chunk.braced && chunk.raw
-          ? chunk.raw : indexText(chunk.varying === false ? chunk.value : value, braced);
+        const index = chunk.offset === null ? chunk.value : shiftedIndex(value, chunk.offset);
+        if (index === null) return null;
+        text += chunk.offset === null && braced === chunk.braced && chunk.raw
+          ? chunk.raw : indexText(index, braced);
       }
       renderedParts.push({ ...part, chunks });
     }
@@ -584,22 +628,14 @@
     if (dots?.typed) {
       // A value already supplied by the user is stronger evidence than a default
       // (e.g. ...p_m^{k_| should finish k_m, even when the default is n).
-      const values = [], slots = indexSlots(template);
+      const slots = indexSlots(template);
       let slot = 0;
-      for (let at = 0; at < dots.typed.length; at++) {
-        if (dots.typed[at] !== '_' || escaped(dots.typed, at)) continue;
-        const argument = scriptArgument(dots.typed, at + 1);
-        const partial = !argument && /^\s*\{([^{}]*)$/.exec(dots.typed.slice(at + 1));
-        const value = argument ? dots.typed.slice(argument.from, argument.to).trim() : partial?.[1].trim();
-        if (value && endpointValue(value)) {
-          if (slots[slot]?.varying) values.push(value);
-          slot++;
-          if (argument) at = argument.end - 1;
-        }
-      }
-      if (values.length && values.every((value) => compact(value) === compact(values[0])) &&
-          completeTerm(template, values[0], dots.typed)) {
-        endpoint = { value: values[0], source: 'typed' };
+      for (const value of typedIndices(dots.typed)) {
+        // Only the first changing index supplies the anchor. Rendering
+        // checks the rest of the prefix, including unfinished offsets.
+        if (slots[slot++]?.offset !== 0) continue;
+        if (completeTerm(template, value, dots.typed)) endpoint = { value, source: 'typed' };
+        break;
       }
     }
     if (/^\d+$/.test(endpoint.value) && Number(endpoint.value) <= secondNumber) return null;

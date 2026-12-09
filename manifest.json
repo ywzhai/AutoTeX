@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AutoTeX",
-  "version": "1.3.0",
+  "version": "1.5.0",
   "description": "Local mathematical completions for Overleaf, prioritizing the current answer. Grey previews and Tab acceptance. Unofficial.",
   "minimum_chrome_version": "111",
   "permissions": [
@@ -29,6 +29,7 @@
       ],
       "js": [
         "extension/context.js",
+        "extension/mathify.js",
         "extension/classifier.js",
         "extension/predictor.js",
         "extension/model.js",

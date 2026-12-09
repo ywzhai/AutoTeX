@@ -36,6 +36,8 @@ entries.push({ name: "INSTALL.txt", bytes: Buffer.from(
   "Type PQ/ in math to create \\frac{PQ}{} with the cursor in the denominator.\r\n" +
   "The numerator stops at whitespace. Undo reverses the fraction expansion.\r\n" +
   "Turn off Auto fractions in the popup to keep literal slashes.\r\n\r\n" +
+  "Click Mathify in the popup to size parentheses and absolute value bars in\r\n" +
+  "the open file's math. Undo in the editor reverses all changes at once.\r\n\r\n" +
   "The extension popup controls features and the default final index.\r\n" +
   "Suggestions run locally. Document text is never uploaded. No API key needed.\r\n" +
   "The included model.js identifies whether trained corpus data is installed.\r\n" +

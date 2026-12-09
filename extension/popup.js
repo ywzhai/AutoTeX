@@ -23,6 +23,9 @@
   const saveStatus = document.getElementById("save-status");
   const connectionStatus = document.getElementById("connection-status");
   const connectionLabel = document.getElementById("connection-label");
+  const mathify = document.getElementById("mathify");
+  const mathifyStatus = document.getElementById("mathify-status");
+  let formatting = false;
   let settings = { ...DEFAULTS };
   let connection = "waiting";
   let ready = false;
@@ -49,6 +52,7 @@
     };
     connectionStatus.dataset.state = current;
     connectionLabel.textContent = labels[current] || labels.waiting;
+    mathify.disabled = !ready || formatting || current !== "connected";
   }
 
   function updateControls() {
@@ -137,6 +141,30 @@
     if (event.key === "Enter") {
       savePrefix();
       if (prefixError.hidden) prefixInput.blur();
+    }
+  });
+
+  mathify.addEventListener("click", async () => {
+    if (mathify.disabled) return;
+    formatting = true;
+    renderConnection();
+    mathifyStatus.textContent = "Checking equations…";
+    const messages = {
+      updated: "Updated this file. Undo in the editor.",
+      unchanged: "No changes needed.",
+      unavailable: "Open an editable source file.",
+      error: "Couldn’t update this file.",
+    };
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) throw new Error("No active tab");
+      const result = await chrome.tabs.sendMessage(tab.id, { type: "math-autocomplete-mathify" });
+      mathifyStatus.textContent = Object.hasOwn(messages, result?.status) ? messages[result.status] : messages.error;
+    } catch {
+      mathifyStatus.textContent = "Reload the Overleaf project and try again.";
+    } finally {
+      formatting = false;
+      renderConnection();
     }
   });
 

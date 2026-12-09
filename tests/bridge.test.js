@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { MessageChannel } = require("node:worker_threads");
 
 const script = fs.readFileSync(path.join(__dirname, "../extension/bridge.js"), "utf8");
 const CHANNEL = "overleaf-math-autocomplete";
@@ -37,8 +38,8 @@ function harness() {
       assert.equal(type, "message");
       pageListeners.push(listener);
     },
-    postMessage(message, origin) {
-      posted.push({ message: JSON.parse(JSON.stringify(message)), origin });
+    postMessage(message, origin, ports) {
+      posted.push({ message: JSON.parse(JSON.stringify(message)), origin, ...(ports && { ports }) });
     },
   };
   const chrome = {
@@ -61,7 +62,8 @@ function harness() {
       },
     },
   };
-  vm.runInNewContext(script, { window, chrome, location: { origin: ORIGIN } }, { filename: "extension/bridge.js" });
+  vm.runInNewContext(script, { window, chrome, location: { origin: ORIGIN }, MessageChannel, setTimeout, clearTimeout },
+    { filename: "extension/bridge.js" });
 
   return {
     posted,
@@ -79,10 +81,11 @@ function harness() {
     changeStorage(changes, areaName = "local") {
       for (const listener of storageListeners) listener(changes, areaName);
     },
-    query(message = { type: "math-autocomplete-status" }, sender = { id: EXTENSION_ID }) {
+    query(message = { type: "math-autocomplete-status" }, sender = { id: EXTENSION_ID }, onReply) {
       const replies = [];
       const returns = runtimeListeners.map((listener) => listener(message, sender, (reply) => {
         replies.push(JSON.parse(JSON.stringify(reply)));
+        onReply?.();
       }));
       return { replies, returns };
     },
@@ -311,4 +314,27 @@ test("only known statuses are accepted and disabled preferences override connect
   assert.deepEqual(bridge.query().replies, [{ status: "disabled" }]);
   bridge.changeStorage({ [STORAGE_KEY]: { newValue: { enabled: true } } });
   assert.deepEqual(bridge.query().replies, [{ status: "connected" }]);
+});
+
+test("Mathify forwards only a fixed command from the extension while connected and enabled", async () => {
+  const bridge = harness();
+  const request = { type: "math-autocomplete-mathify", insertText: "Unexpected input" };
+  const unavailable = { replies: [{ status: "unavailable" }], returns: [false] };
+  assert.deepEqual(bridge.query(request), unavailable);
+  bridge.pageMessage({ channel: CHANNEL, type: "status", status: "connected" });
+  assert.deepEqual(bridge.query(request, { id: "other" }), { replies: [], returns: [false] });
+  assert.equal(bridge.posted.length, 0);
+  bridge.loadStorage({ enabled: false });
+  assert.deepEqual(bridge.query(request), unavailable);
+  bridge.loadStorage({ enabled: true });
+  let onReply;
+  const received = new Promise((resolve) => { onReply = resolve; });
+  const { replies, returns } = bridge.query(request, undefined, onReply);
+  assert.deepEqual(returns, [true]);
+  const { origin, message, ports } = bridge.posted.at(-1);
+  assert.equal(origin, ORIGIN);
+  assert.deepEqual(message, { channel: CHANNEL, type: "mathify" });
+  ports[0].postMessage({ status: "updated", text: "Private document" });
+  await received;
+  assert.deepEqual(replies, [{ status: "error" }]);
 });

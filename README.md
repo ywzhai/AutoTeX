@@ -18,6 +18,10 @@ To update an existing installation, click **Reload** on the extension’s card a
 
 ## Try it
 
+Open the AutoTeX popup and click **Mathify** to size parentheses and absolute value bars throughout the current source file. For example, `$a(x+y)+|z|$` becomes `$a\left(x+y\right)+\left|z\right|$`. In a split editor, Mathify uses the last focused pane. One **Undo** in the editor reverses the whole operation.
+
+Mathify looks for pairs inside complete math regions. It leaves prose, comments, verbatim examples, text inside `\text{...}`, and norm delimiters such as `\|v\|` alone. Existing sizing commands are preserved, so clicking again does not double them. It skips unmatched delimiters and avoids pairing across alignment cells. A plain bar can have several meanings in LaTeX. Use `\mid` for divisibility or conditions when the intended meaning is ambiguous.
+
 Inside a math region, type `PQ/` to create `\frac{PQ}{}` with the cursor in the empty denominator. The numerator includes the uninterrupted text immediately before `/`, stopping at whitespace: `A + B+C/` becomes `A + \frac{B+C}{}`. Spaces, tabs, and line breaks separate numerator blocks. Math delimiters and surrounding LaTeX structure remain in place.
 
 Fractions expand immediately without a grey preview. A slash immediately after whitespace or at the start of math stays literal, as do pasted slashes. Standard Undo reverses the expansion independently of the text you typed before it. Turn off **Auto fractions** in the popup to keep typing literal slashes; the expression and sequence switches work independently.
@@ -48,7 +52,9 @@ The same pattern recognition works across sums, products, subset relations, and 
 
 Repeated terms can include function arguments: `r_1f(x_1)+r_2f(x_2)` previews `+\cdots+r_nf(x_n)`, and `r_1f(x_1)+r_2f(x_2)+...` previews only `+r_nf(x_n)`. Both indices advance together while the surrounding coefficient, function, and parentheses stay intact. Once a valid list pattern is recognized, its structural completion takes priority over ordinary formula reuse and token prediction, including an ordinary preview left over from earlier typing. The popup's **Complete indexed sequences** switch controls this feature independently of **Suggest math expressions**.
 
-Fixed indices stay fixed. For example, `r_1f(x_1,y_j)+r_2f(x_2,y_j)+...` previews `+r_nf(x_n,y_j)`. The coefficient and `x` indices advance together, while `y_j` is preserved. Fixed numeric indices are also supported, including `r_1f(x_1,y_1)+r_2f(x_2,y_1)`, which finishes with `r_nf(x_n,y_1)`. Matching document endpoint evidence must preserve those same fixed positions.
+Indices can also advance with a constant offset. For example, `a_1b_2+a_2b_3+...` previews `+a_nb_{n+1}`. The first changing index sets the endpoint. Each other changing index keeps its distance from that index, so `a_2b_1+a_3b_2+...` previews `+a_nb_{n-1}`. With a numeric endpoint of `9`, the first example finishes with `a_9b_{10}`.
+
+Fixed indices stay fixed. For example, `r_1f(x_1,y_j)+r_2f(x_2,y_j)+...` previews `+r_nf(x_n,y_j)`. The coefficient and `x` indices advance together, while `y_j` is preserved. Fixed numeric indices are also supported, including `r_1f(x_1,y_1)+r_2f(x_2,y_1)`, which finishes with `r_nf(x_n,y_1)`. Matching document endpoint evidence must preserve those same fixed positions and offsets.
 
 Nested indices advance together too. Typing `a=p_1^{k_1}p_2^{k_2}...` previews `p_n^{k_n}`. Choose `m` as the popup's final index, or supply a matching document example ending in `p_m^{k_m}`, to get `p_m^{k_m}`. A partially typed endpoint also supplies its index: `...p_m^{k_` finishes with `m}`. Otherwise, the automatic endpoint choice below applies. Constant exponents stay constant: `p_1^2p_2^2` previews `\cdots p_n^2`. Partial terms and endpoints such as `p_1^{k_1}p_2^{k_` and `p_1^{k_1}p_2^{k_2}...p_n^{k_` can also be completed.
 
@@ -132,4 +138,4 @@ The benchmark measures complete engine calls on changed documents of several siz
 - [CodeMirror exports provided by Overleaf](https://github.com/overleaf/overleaf/blob/main/services/web/frontend/js/features/source-editor/extensions/bundle.ts)
 - [Chrome content-script execution worlds](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)
 
-`editor.js` listens for `UNSTABLE_editor:extensions` and uses the host’s own StateField, ViewPlugin, and Decoration classes. This avoids bundling a conflicting copy of CodeMirror. `bridge.js` runs in Chrome’s isolated world and transfers only validated preferences and connection state; document text stays in the page’s editor engine.
+`editor.js` listens for `UNSTABLE_editor:extensions` and uses the host’s own StateField, ViewPlugin, and Decoration classes. This avoids bundling a conflicting copy of CodeMirror. `bridge.js` runs in Chrome’s isolated world and transfers validated preferences, connection state, and the Mathify command and result status. Document text stays in the page’s editor engine.

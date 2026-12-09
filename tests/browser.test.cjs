@@ -857,6 +857,38 @@ test("list final-index hierarchy retains stronger document and explicit endpoint
   await noGhost(page);
 });
 
+test("offset lists advance linked factors and preserve fixed indices on acceptance", async (t) => {
+  const page = await fixture(t, { bundledModel: true });
+  for (const [input, completion, expected] of [
+    ["$a_1b_2+a_2b_3+...|$", "+a_nb_{n+1}", "$a_1b_2+a_2b_3+...+a_nb_{n+1}$"],
+    ["$n=r_1f(x_2,y_j)+r_2f(x_3,y_j)|$", "+\\cdots+r_kf(x_{k+1},y_j)", "$n=r_1f(x_2,y_j)+r_2f(x_3,y_j)+\\cdots+r_kf(x_{k+1},y_j)$"],
+    ["$a_1b_2+a_2b_3+...+a_mb_{|}$", "m+1", "$a_1b_2+a_2b_3+...+a_mb_{m+1}$"],
+  ]) {
+    const before = await setDocument(page, input);
+    assert.equal(await ghostText(page), completion, input);
+    assert.equal(await documentText(page), before);
+    await page.keyboard.press("Tab");
+    assert.equal(await documentText(page), expected, input);
+    await noGhost(page);
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    assert.equal(await documentText(page), before, input);
+  }
+});
+
+test("offset lists evaluate numeric endpoints and reject inconsistent progressions", async (t) => {
+  const page = await fixture(t);
+  await page.evaluate(() => window.fixture.configure({ expressions: false, sequenceEnd: "9" }));
+  await setDocument(page, "$a_1b_2+a_2b_3+...|$");
+  assert.equal(await ghostText(page), "+a_9b_{10}");
+  await page.keyboard.press("Tab");
+  assert.equal(await documentText(page), "$a_1b_2+a_2b_3+...+a_9b_{10}$");
+  for (const input of ["$a_1b_2+a_2b_4+...|$", "$a_1b_2+a_2b_3+a_3b_5+...|$"]) {
+    const before = await setDocument(page, input);
+    await noGhost(page);
+    assert.equal(await documentText(page), before);
+  }
+});
+
 test("indexed chains preserve sum product and relation separators on acceptance", async (t) => {
   const page = await fixture(t);
   for (const [input, completion] of [
@@ -1065,7 +1097,7 @@ test("blur dismisses the preview without changing document content", async (t) =
   assert.equal(await documentText(page), before);
 });
 
-async function popupFixture(t, initialSettings) {
+async function popupFixture(t, initialSettings, editor) {
   const context = await browser.newContext({ viewport: { width: 320, height: 700 } });
   const page = await context.newPage();
   const errors = [];
@@ -1074,6 +1106,28 @@ async function popupFixture(t, initialSettings) {
     await context.close();
     assert.deepEqual(errors, [], "The popup should have no uncaught browser errors");
   });
+  if (editor) {
+    // Exercise both extension scripts. Only Chrome's transport between the
+    // popup and the active tab is simulated, with the real sender check.
+    await editor.evaluate(() => {
+      window.chrome = {
+        storage: {
+          local: { get(key, done) { done({ [key]: window.fixture.settings }); } },
+          onChanged: { addListener() {} },
+        },
+        runtime: {
+          id: "autotex-fixture",
+          onMessage: { addListener(handler) { window.fixture.onMessage = handler; } },
+        },
+      };
+    });
+    await editor.addScriptTag({ url: baseURL + "/extension/bridge.js" });
+    await page.exposeFunction("sendToEditor", (message) => editor.evaluate((message) =>
+      new Promise((resolve) => {
+        const pending = window.fixture.onMessage(message, { id: chrome.runtime.id }, resolve);
+        if (!pending) resolve(undefined);
+      }), message));
+  }
   await page.addInitScript((initialSettings) => {
     const key = "fixtureChromeStorage";
     if (initialSettings && !sessionStorage.getItem(key)) {
@@ -1089,7 +1143,9 @@ async function popupFixture(t, initialSettings) {
       },
       tabs: {
         async query() { return [{ id: 1 }]; },
-        async sendMessage() { return { status: "connected" }; },
+        async sendMessage(id, message) {
+          return window.sendToEditor ? window.sendToEditor(message) : { status: "connected" };
+        },
       },
     };
     window.popupPreferences = () => read().mathAutocompleteSettings;
@@ -1099,6 +1155,65 @@ async function popupFixture(t, initialSettings) {
   await page.waitForFunction(() => document.getElementById("connection-label").textContent === "Connected to your editor");
   return page;
 }
+
+test("Mathify formats only math in the active file, is idempotent and undoes in one step", async (t) => {
+  const editor = await fixture(t);
+  // setDocument uses the first vertical bar as its cursor marker.
+  const before = await setDocument(editor, [
+    "|Prose (unchanged) and |text|. $a(x+y)$",
+    "\\[ |f(x)|+|z|+\\|u\\|+\\left(w\\right)+\\text{(aside) |label|} \\]",
+    "% $f(comment)$",
+  ].join("\n"));
+  const after = [
+    "Prose (unchanged) and |text|. $a\\left(x+y\\right)$",
+    "\\[ \\left|f\\left(x\\right)\\right|+\\left|z\\right|+\\|u\\|+\\left(w\\right)+\\text{(aside) |label|} \\]",
+    "% $f(comment)$",
+  ].join("\n");
+  await editor.locator("#outside").click();
+  assert.equal(await editor.evaluate(() => window.fixture.view.hasFocus), false);
+  const popup = await popupFixture(t, undefined, editor);
+  const button = popup.getByRole("button", { name: "Mathify", exact: true });
+  await button.click();
+  await popup.locator("#mathify-status").filter({ hasText: "Updated this file" }).waitFor();
+  assert.equal(await documentText(editor), after);
+  await button.click();
+  await popup.locator("#mathify-status").filter({ hasText: "No changes needed" }).waitFor();
+  assert.equal(await documentText(editor), after);
+  await editor.evaluate(() => window.fixture.view.focus());
+  await editor.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+  assert.equal(await documentText(editor), before);
+});
+
+test("Mathify refuses a read-only file and uses the next active editable file", async (t) => {
+  const editor = await fixture(t);
+  const before = await setDocument(editor, "|$a(x+y)$", { readOnly: true });
+  const popup = await popupFixture(t, undefined, editor);
+  await popup.locator("#mathify").click();
+  await popup.locator("#mathify-status").filter({ hasText: "Open an editable source file" }).waitFor();
+  assert.equal(await documentText(editor), before);
+  await setDocument(editor, "|$b(u+v)$");
+  await popup.locator("#mathify").click();
+  await popup.locator("#mathify-status").filter({ hasText: "Updated this file" }).waitFor();
+  assert.equal(await documentText(editor), "$b\\left(u+v\\right)$");
+});
+
+test("Mathify targets only the last focused source pane after the popup takes focus", async (t) => {
+  const editor = await fixture(t);
+  const original = await setDocument(editor, "|$a(x)$");
+  await editor.evaluate(() => {
+    const { view, CodeMirror } = window.fixture;
+    const state = view.state.update({ changes: { from: 0, to: view.state.doc.length, insert: "$b(y)$" } }).state;
+    const other = new CodeMirror.EditorView({ state, parent: document.getElementById("editor") });
+    window.fixture.other = other;
+    other.focus();
+  });
+  await editor.locator("#outside").click();
+  const popup = await popupFixture(t, undefined, editor);
+  await popup.locator("#mathify").click();
+  await popup.locator("#mathify-status").filter({ hasText: "Updated this file" }).waitFor();
+  assert.equal(await documentText(editor), original);
+  assert.equal(await editor.evaluate(() => window.fixture.other.state.doc.toString()), "$b\\left(y\\right)$");
+});
 
 test("popup renders connection state and persists validated preferences", async (t) => {
   const page = await popupFixture(t);
@@ -1126,6 +1241,7 @@ test("popup renders connection state and persists validated preferences", async 
   await page.locator("#enabled").uncheck();
   await page.waitForFunction(() => window.popupPreferences()?.enabled === false);
   assert.equal(await page.locator("#connection-label").textContent(), "AutoTeX is paused");
+  assert.equal(await page.locator("#mathify").isDisabled(), true);
   await page.reload();
   await page.waitForFunction(() => !document.getElementById("enabled").disabled);
   assert.equal(await page.locator("#enabled").isChecked(), false);
@@ -1193,7 +1309,7 @@ test("popup follows the system theme and fits its compact width", async (t) => {
       background: getComputedStyle(document.documentElement).backgroundColor,
       width: document.documentElement.scrollWidth,
       height: document.body.scrollHeight,
-      controls: [...document.querySelectorAll("input, select")].map((element) => {
+      controls: [...document.querySelectorAll("input, select, button")].map((element) => {
         const rect = element.getBoundingClientRect();
         return { id: element.id, left: rect.left, right: rect.right };
       }),

@@ -1,4 +1,4 @@
-/* Only preferences and connection state cross worlds. Document text stays in the editor. */
+/* Document text stays in the editor. Mathify sends a fixed command and a status. */
 (() => {
   "use strict";
 
@@ -68,7 +68,26 @@
   });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (sender.id !== chrome.runtime.id || message?.type !== "math-autocomplete-status") return false;
+    if (sender.id !== chrome.runtime.id) return false;
+    if (message?.type === "math-autocomplete-mathify") {
+      if (!settings.enabled || status !== "connected") {
+        sendResponse({ status: "unavailable" });
+        return false;
+      }
+      // One reply port per click keeps concurrent requests separate. Never
+      // forward arbitrary message fields or page-supplied content to the popup.
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => finish("error"), 10000);
+      function finish(result) {
+        clearTimeout(timer);
+        port1.close();
+        sendResponse({ status: ["updated", "unchanged", "unavailable"].includes(result) ? result : "error" });
+      }
+      port1.onmessage = (event) => finish(event.data);
+      window.postMessage({ channel: CHANNEL, type: "mathify" }, location.origin, [port2]);
+      return true;
+    }
+    if (message?.type !== "math-autocomplete-status") return false;
     sendResponse({ status: settings.enabled ? status : "disabled" });
     return false;
   });

@@ -165,7 +165,7 @@ test('product endpoints and bounds must match the whole synchronized pattern', (
 
 test('inconsistent products cannot turn into a valid last-factor sequence', () => {
   const engine = createEngine({ expressions: false });
-  for (const marked of ['$a_1b_2,a_2b_3|$', '$a_1b_1,a_2c_2|$', '$a_1b_1,b_2a_2|$',
+  for (const marked of ['$a_1b_2,a_2b_4|$', '$a_1b_1,a_2c_2|$', '$a_1b_1,b_2a_2|$',
     '$a_1b_2,a_2b_2,a_3b_3|$', '$a_1b_j,a_2b_2,a_3b_3|$', '$a_jb_1,a_2b_2,a_3b_3|$',
     '$a_1b_1,a_2b_3,...|$', '$a_1b_1,a_2b_2,...,a_nb_m|$']) {
     const text = marked.replace('|', '');
@@ -316,7 +316,7 @@ test('malformed chains and unsynchronized nested indices never become valid suff
     'x_1+x_3', 'x_1+x_2,...', 'x_1+x_2+...-', 'x_1+x_2\\cdots',
     'x_1-x_2+x_3', 'A_1\\subset A_2\\supset A_3',
     'x_1\\cdotfoo x_2', 'A_1\\subseteqfoo A_2',
-    'p_1^{k_2}p_2^{k_3}', 'p_1^{k_1}p_2^{k_3}', 'p_1^2p_2^3',
+    'p_1^{k_2}p_2^{k_4}', 'p_1^{k_1}p_2^{k_3}', 'p_1^2p_2^3',
     'p_1^{k_1}p_2^{k_2}...p_n^{k_m}', 'p_1^{k_j}p_2^{k_2}p_3^{k_3}',
     'p_1^{k_1}+p_2^{r_2}', 'p_1^{k_1}+p_2^{k_2}+....',
   ]) {
